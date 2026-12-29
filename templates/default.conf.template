@@ -1,0 +1,295 @@
+# KhmerOneDigital API & Portal Gateway (nginx reverse proxy).
+#
+# Rendered at container start by the official nginx image: every ${VAR} that is
+# set in the container environment is substituted (see docker-compose.yml);
+# nginx's own $variables are left alone.
+#
+# - Paths are forwarded UNCHANGED (no rewrite / strip prefix): every service
+#   already serves under /api/v1/<prefix>.
+# - Upstreams are container names on khmeronedigital-net, never 127.0.0.1 —
+#   inside this container 127.0.0.1 is nginx itself.
+# - The upstream is held in a variable so nginx resolves it per request through
+#   Docker's DNS. A service that is down gives a 503 for its own routes only,
+#   instead of stopping the whole gateway from starting.
+# - Every /internal path is service-to-service only. Services call each other
+#   directly by container name; the gateway never forwards /internal.
+
+# Docker's embedded DNS. `valid` keeps a restarted container's new IP picked up.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+# ---------------------------------------------------------------------------
+# A proxy IN FRONT of this gateway (host nginx on the servers: TLS + domain).
+# Only a connection from ${TRUSTED_PROXY_CIDR} may tell us who the real client
+# is (X-Forwarded-For) — anyone else's header is ignored, so it can't be forged.
+#   local:   127.0.0.1/32   (nothing in front; browsers connect directly)
+#   servers: 172.16.0.0/12  (host nginx reaches us via the Docker bridge)
+# ---------------------------------------------------------------------------
+set_real_ip_from  ${TRUSTED_PROXY_CIDR};
+real_ip_header    X-Forwarded-For;
+real_ip_recursive on;
+
+# Keep https if the front proxy terminated TLS; otherwise this hop's scheme.
+map $http_x_forwarded_proto $gw_forwarded_proto {
+    default $http_x_forwarded_proto;
+    ""      $scheme;
+}
+
+# Keep the caller's X-Request-ID, or mint one, so a request can be followed
+# through the gateway and every service log.
+map $http_x_request_id $gw_request_id {
+    default $http_x_request_id;
+    ""      $request_id;
+}
+
+log_format gateway_json escape=json
+    '{"time":"$time_iso8601","request_id":"$gw_request_id",'
+    '"remote_addr":"$remote_addr","xff":"$http_x_forwarded_for",'
+    '"method":"$request_method","uri":"$request_uri","status":$status,'
+    '"bytes":$body_bytes_sent,"duration":$request_time,'
+    '"upstream":"$upstream_addr","upstream_status":"$upstream_status",'
+    '"upstream_time":"$upstream_response_time","ua":"$http_user_agent"}';
+
+server {
+    listen 80 default_server;
+    server_name ${SERVER_NAME};
+
+    access_log /dev/stdout gateway_json;
+    error_log  /dev/stderr warn;
+
+    server_tokens off;
+    # Only nginx's own replies use this; proxied responses keep the service's type.
+    default_type application/json;
+
+    # Allow file/image uploads up to 55 MB (nginx's default is 1 MB).
+    client_max_body_size 55m;
+
+    proxy_connect_timeout 5s;
+    proxy_send_timeout    120s;
+    proxy_read_timeout    120s;
+
+    # ------------------------------------------------------------------------
+    # BLOCKED: service-to-service routes are never published.
+    # ------------------------------------------------------------------------
+    location /api/v1/internal {
+        return 404 '{"code":404,"msg":"Not Found","data":null}';
+    }
+    location ~ ^/api/v1/[^/]+/internal(/|$) {
+        return 404 '{"code":404,"msg":"Not Found","data":null}';
+    }
+
+    # ------------------------------------------------------------------------
+    # AUTH SERVICE  (login, users, roles, permissions)
+    # ------------------------------------------------------------------------
+    location /api/v1/auth {
+        set $upstream http://khmeronedigital-auth-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/roles {
+        set $upstream http://khmeronedigital-auth-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/permissions {
+        set $upstream http://khmeronedigital-auth-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+
+    # ------------------------------------------------------------------------
+    # CORE SERVICE  (companies, branches, departments, positions, employees,
+    #                resigns, settings, suppliers, warehouses)
+    # ------------------------------------------------------------------------
+    location /api/v1/companies {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/branches {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/departments {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/positions {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/employees {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/resigns {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/settings {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/supplier-types {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/suppliers {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/warehouses {
+        set $upstream http://khmeronedigital-core-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+
+    # ------------------------------------------------------------------------
+    # ATTENDANCE SERVICE  (schedules, attendances, holidays, events, leave,
+    #                      check-in locations, overtime, attendance settings)
+    # ------------------------------------------------------------------------
+    location /api/v1/work-schedules {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/employee-work-schedules {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/attendances {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/holiday-calendars {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/events {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/event-types {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/leave-requests {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/leave-types {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/check-in-locations {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/attendance-settings {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/overtime-requests {
+        set $upstream http://khmeronedigital-attendance-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+
+    # ------------------------------------------------------------------------
+    # INVENTORY SERVICE  (categories, brands, units, products, variants,
+    #                     details, stocks, settings, uploaded product images)
+    # ------------------------------------------------------------------------
+    location /api/v1/categories {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/brands {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/units {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/products {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/product-variants {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/product-details {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/stocks {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /api/v1/inventory-settings {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+    location /uploads {
+        set $upstream http://khmeronedigital-inventory-service:8000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+
+    # ------------------------------------------------------------------------
+    # GATEWAY OWN ROUTES
+    # ------------------------------------------------------------------------
+
+    # Liveness of the gateway itself (used by the container healthcheck).
+    location = /gateway-health {
+        access_log off;
+        default_type application/json;
+        return 200 '{"status":"ok"}';
+    }
+
+    # Any unknown /api/... path returns JSON 404 instead of hitting the portal.
+    location /api/ {
+        default_type application/json;
+        return 404 '{"code":404,"msg":"Not Found","data":null}';
+    }
+
+    # WEB BACKEND PORTAL  (Next.js app, reached through gateway on khmeronedigital-net)
+    location / {
+        set $upstream http://khmeronedigital-web-backend-portal:3000;
+        proxy_pass $upstream;
+        include /etc/nginx/snippets/proxy_headers.conf;
+    }
+
+    # A service that is down or restarting (502/503/504). Upstream 5xx
+    # *responses* are passed through untouched — see proxy_intercept_errors.
+    error_page 500 502 503 504 = @upstream_unavailable;
+    location @upstream_unavailable {
+        default_type application/json;
+        return 503 '{"code":503,"msg":"Service temporarily unavailable","data":null}';
+    }
+}

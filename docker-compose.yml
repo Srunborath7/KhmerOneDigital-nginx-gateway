@@ -1,0 +1,61 @@
+# KhmerOneDigital API & Portal Gateway — nginx reverse proxy in front of every service.
+#
+# First time on a machine:
+#   docker network create khmeronedigital-net
+#
+# Start (any order relative to the services — a service that is not up yet
+# just answers 503 until it is):
+#   docker compose up -d
+#
+# Routes live in templates/default.conf.template, one `location` per service.
+# After editing it:  docker compose up -d --force-recreate
+services:
+  nginx_gateway:
+    image: nginx:1.27-alpine
+    container_name: khmeronedigital-nginx-gateway
+    restart: unless-stopped
+    ports:
+      # local:   80               -> http://localhost/api/v1
+      # servers: 127.0.0.1:8080   -> loopback only; host nginx (TLS) proxies to it
+      - "${GATEWAY_PUBLISH:-80}:80"
+    environment:
+      # Substituted into templates/*.template at start. Only these variables are
+      # replaced; nginx's own $host, $remote_addr ... are left untouched.
+      SERVER_NAME: ${SERVER_NAME:-localhost}
+      # Who may set X-Forwarded-For / X-Forwarded-Proto (see the template).
+      TRUSTED_PROXY_CIDR: ${TRUSTED_PROXY_CIDR:-127.0.0.1/32}
+      NGINX_ENVSUBST_FILTER: "^(SERVER_NAME|TRUSTED_PROXY_CIDR)$"
+    volumes:
+      - ./templates:/etc/nginx/templates:ro
+      - ./snippets:/etc/nginx/snippets:ro
+    networks:
+      - khmeronedigital-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/gateway-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    # Container hardening: immutable root fs, only the dirs nginx writes are tmpfs.
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  khmeronedigital-net:
+    external: true
